@@ -1,11 +1,11 @@
 # Test results: Dynatrace DQL → Clientele
 
-**Tenant:** `rha75589` (testing, `https://rha75589.apps.dynatrace.com`) · **Run by:** Claude Code session · **Date:** 27 Nov 2026 (07:56–08:20 UTC)
+**Tenant:** `rha75589` (testing, `https://rha75589.apps.dynatrace.com`) · **Run by:** Claude Code session · **Date:** 27 Nov 2026 (07:56–08:20 UTC; T1.3 re-run in a second session the same day with a classic token)
 
 ## Summary
-- **Verdict:** **NOT READY for client yet.** The tenant-side checks pass after two fixes (see "Changes made to src/"). Two blockers remain: **A3 / T1.3 (problem ID continuity) is unproven**, because no classic `dt0c01` token was available in this session, and the Clientele end-to-end tests (T4.5, T5.x) haven't been run yet.
+- **Verdict:** **NOT READY for client yet, but the tenant side is complete.** Every tenant-side check passes after two fixes (see "Changes made to src/"), and **A3 / T1.3 (problem ID continuity) is now proven: 3/3 Grail `event.id` values MATCH the v2 `problemId`**, so existing Clientele tickets keep matching on `ExternalID` at cutover. The remaining blocker is the Clientele end-to-end tests (T4.5, T5.x), which haven't been run yet.
 - **Open risks:**
-  1. **A3 unproven.** Grail `event.id` has the v2 `problemId` format (`<int64>_<epochMs>V2`, e.g. `-3646241462601897008_1793470740000V2`), but it hasn't been compared with `/api/v2/problems`. Until it is, existing tickets could be duplicated at cutover.
+  1. ~~A3 unproven~~ **Resolved:** T1.3 compared 3 problems against `/api/v2/problems` and all 3 IDs are identical. The sample is 3 ACTIVE problems (2 synthetic, 1 host); no CLOSED problem was compared, but the ID format is the same.
   2. **The `Impact` value changed format.** Grail `dt.davis.impact_level` is an *array* in title case (`["Infrastructure"]`, `Environment`, `Services`, `Synthetic`), not v2's `INFRASTRUCTURE`. The script now outputs `Infrastructure`. Any Clientele rule that matches on the upper-case value must be updated.
   3. **Some problems have no host.** Problems on SYNTHETIC_TEST/LOCATION, KUBERNETES_NODE/CLUSTER, APPLICATION, HTTP_CHECK and APM_SECURITY_GATEWAY entities produce tickets with no host (T2.3). All 3 open P1s in this tenant are of that kind.
   4. **No DNS names.** `dnsNames` is null on all 14 hosts and `hostGroupName` is set on only 1 of 14, so DNS name and host group can't be relied on for matching. Use host name, IP or tags instead.
@@ -16,7 +16,7 @@
   - Update any rules that use the `Impact` value (risk 2).
   - Confirm that an empty or failed Resolved run never mass-resolves tickets (T5.6).
 - **To unblock:**
-  - Provide `DT_CLASSIC_URL` and `DT_CLASSIC_TOKEN` (problems.read; add events.ingest for T5.5), then run `tests/api/t1_3_compare_ids.sh`.
+  - ~~Provide a classic token and run `t1_3_compare_ids.sh`~~ Done (T1.3 PASS). The classic token still needs events.ingest for T5.5.
   - Approve T5.5 and name a test host and service.
   - Run T4.5 and T5.1–T5.7 in Clientele.
 
@@ -25,7 +25,7 @@
 |---|---|---|---|
 | A1 | DQL syntax works in the tenant | **confirmed, with a correction** | All 11 test queries SUCCEEDED with 0 notifications. `dedup … sort:`, `isFalseOrNull`, `arrayFlatten(array(x))`, `arrayConcat`, `append` inside `lookup`, `collectArray` and `if()` inside `collectDistinct` all work. **Correction:** `collectDistinct` does **not** drop nulls. It returned `[null]` for problems with no resolvable entity or host. Fixed with `arrayRemoveNulls(...)`. |
 | A2 | Category values match the documented list | confirmed | T1.2 categories seen: AVAILABILITY, CUSTOM_ALERT, ERROR, RESOURCE_CONTENTION. Statuses seen: ACTIVE, CLOSED. No PERFORMANCE or RESOURCE. |
-| A3 | Grail `event.id` == v2 `problemId` | **NOT VERIFIED (blocked)** | No classic token in this environment. The platform token gets HTTP 403 on `/api/v2/problems`. The ID format matches v2 and the suffix equals `event.start` in epoch ms for 2 of 3 samples, but that is only suggestive. |
+| A3 | Grail `event.id` == v2 `problemId` | **confirmed** | T1.3: for P-26111335, P-26102397 and P-26102396, `/api/v2/problems?problemSelector=displayId(...)` returned a `problemId` identical to the Grail `event.id` (3/3 MATCH, 0 DIFFERENT, 0 NOT_FOUND). Matching on `ExternalID` can stay as is; no move to `display_id` needed. |
 | A4 | `ipAddress` / `dnsNames` are arrays and filled in | partial | `ipAddress` is an array and is set on 14 of 14 hosts (including IPv6 and link-local addresses). `dnsNames` is null on 0 of 14, so it is never filled in. |
 | A5 | Relationship names (runs_on / belongs_to) | confirmed | SERVICE runs_on: 11/15 have a host. PGI belongs_to: 377/377. PG runs_on: 220/220. Service `runs_on[dt.entity.host]` comes back as an array. |
 | A6 | Optional problem fields exist | confirmed | Over the 96 problems in 7 days: impact_level 96, is_under_maintenance 96, is_frequent_event 96, root_cause_entity_name 50, affected_users_count 1. `impact_level` is an array (fixed in the VB). |
@@ -40,7 +40,7 @@
 | T0.1 | PASS | `ROWS: 2`: P-251127 AVAILABILITY/P1/ACTIVE/CREATE_OR_UPDATE, and P-251129 SLOWDOWN/P2/CLOSED/RESOLVE. CUSTOM_ALERT skipped. | .NET SDK 8.0.134 (apt). Re-run after the src changes and still PASS (Impact now `Infrastructure`). |
 | T1.1 | PASS | records=96 problems=96 withDisplayId=96 withAffectedIds=96 withSmartscapeAffected=64 withRootCause=50 | records == problems: the 7-day window held one record per problem in this run. |
 | T1.2 | PASS | CLOSED: AVAILABILITY 47, CUSTOM_ALERT 26, ERROR 9, RESOURCE_CONTENTION 8. ACTIVE: AVAILABILITY 3, CUSTOM_ALERT 3. dup=false on all. | |
-| T1.3 | **BLOCKED** | Grail sample: P-26111335 → `-8055197498977451005_1795686180000V2`, P-26102397 → `-3646241462601897008_1793470740000V2`, P-26102396 → `3665552374031375592_1793470740000V2` | `t1_3_compare_ids.sh` not run because `DT_CLASSIC_TOKEN` is not set. **This is a cutover decision for the user.** |
+| T1.3 | **PASS** | Grail query: execMs=44 scannedBytes=73,962,082 notifications=0, 3 rows. Compare: P-26111335 grail=v2=`-8055197498977451005_1795686180000V2` MATCH · P-26102397 grail=v2=`-3646241462601897008_1793470740000V2` MATCH · P-26102396 grail=v2=`3665552374031375592_1793470740000V2` MATCH | Run with `DT_CLASSIC_URL`=`https://rha75589.live.dynatrace.com`. Output in `tests/results/T1_3_grail_problem_ids.json` / `.log` and `T1_3_compare_ids.log` (no tokens). |
 | T2.1 | PASS (with notes) | hosts=14 withIp=14 withDns=0 withHostGroup=1 **withTags=11/14** | `ipAddress` is an array. DNS names are never filled in. |
 | T2.2 | PASS | SERVICE runs_on 11/15, PGI belongs_to 377/377, PG runs_on 220/220 | The 4 services with no host are expected (external, database or synthetic). |
 | T2.3 | PASS (info) | Problems by affected entity type over 30 days: HOST 237, SERVICE 141, PROCESS_GROUP 17, PGI 7, SYNTHETIC_TEST 7, KUBERNETES_NODE 4, APPLICATION 3, APM_SECURITY_GATEWAY 2, HTTP_CHECK 2, SYNTHETIC_LOCATION 2, KUBERNETES_CLUSTER 1 | Gap: the last 7 types have no host lookup. No lookups added (ask the user first). |
