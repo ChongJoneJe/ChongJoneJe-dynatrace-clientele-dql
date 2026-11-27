@@ -1,0 +1,4 @@
+// T2.1a - host attribute format sample (ipAddress should be an array)
+fetch dt.entity.host, from: now() - 7d
+| fields id, entity.name, ipAddress, dnsNames, hostGroupName, osType, tags
+| limit 5

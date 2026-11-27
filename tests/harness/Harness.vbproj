@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><RootNamespace>Harness</RootNamespace><EnableDefaultCompileItems>false</EnableDefaultCompileItems><NoWarn>SYSLIB0014</NoWarn></PropertyGroup>
+  <ItemGroup><Compile Include="Harness.vb" /><Compile Include="../../src/Dynatrace_DQL_Problems_Transform.vb" /></ItemGroup>
+  <ItemGroup><Reference Include="Newtonsoft.Json"><HintPath>/usr/lib/dotnet/sdk/8.0.134/Newtonsoft.Json.dll</HintPath></Reference></ItemGroup>
+</Project>

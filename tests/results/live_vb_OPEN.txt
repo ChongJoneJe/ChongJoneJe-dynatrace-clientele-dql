@@ -1,0 +1,49 @@
+ROWS: 3
+----
+SourceSystem = Dynatrace
+ExternalID = -3646241462601897008_1793470740000V2
+ExternalReference = P-26102397
+Summary = Synthetic private location outage
+Severity = AVAILABILITY
+SuggestedPriority = P1
+DynatraceStatus = ACTIVE
+ClienteleAction = CREATE_OR_UPDATE
+Impact = [ |   "Synthetic" | ]
+StartTimeUtc = 2026-10-31 18:19:00
+StartTimeUnixMs = 1793470740000
+UnderMaintenance = False
+FrequentEvent = False
+ProblemUrl = https://rha75589.apps.dynatrace.com/ui/apps/dynatrace.davis.problems/problem/-3646241462601897008_1793470740000V2
+TicketNotes = Dynatrace problem: P-26102397 - Synthetic private location outage | Status: ACTIVE   Category: AVAILABILITY   Priority: P1 | Impact: [ |   "Synthetic" | ] | Started (UTC): 2026-10-31 18:19:00 | Dynatrace URL: https://rha75589.apps.dynatrace.com/ui/apps/dynatrace.davis.problems/problem/-3646241462601897008_1793470740000V2
+----
+SourceSystem = Dynatrace
+ExternalID = 3665552374031375592_1793470740000V2
+ExternalReference = P-26102396
+Summary = Synthetic ActiveGate outage
+Severity = AVAILABILITY
+SuggestedPriority = P1
+DynatraceStatus = ACTIVE
+ClienteleAction = CREATE_OR_UPDATE
+Impact = [ |   "Environment" | ]
+StartTimeUtc = 2026-10-31 18:19:00
+StartTimeUnixMs = 1793470740000
+UnderMaintenance = False
+FrequentEvent = False
+ProblemUrl = https://rha75589.apps.dynatrace.com/ui/apps/dynatrace.davis.problems/problem/3665552374031375592_1793470740000V2
+TicketNotes = Dynatrace problem: P-26102396 - Synthetic ActiveGate outage | Status: ACTIVE   Category: AVAILABILITY   Priority: P1 | Impact: [ |   "Environment" | ] | Started (UTC): 2026-10-31 18:19:00 | Dynatrace URL: https://rha75589.apps.dynatrace.com/ui/apps/dynatrace.davis.problems/problem/3665552374031375592_1793470740000V2
+----
+SourceSystem = Dynatrace
+ExternalID = -8337692701008583996_1793353805633V2
+ExternalReference = P-26102301
+Summary = Monitoring not available
+Severity = AVAILABILITY
+SuggestedPriority = P1
+DynatraceStatus = ACTIVE
+ClienteleAction = CREATE_OR_UPDATE
+Impact = [ |   "Infrastructure" | ]
+StartTimeUtc = 2026-10-30 09:50:05
+StartTimeUnixMs = 1793353805633
+UnderMaintenance = False
+FrequentEvent = False
+ProblemUrl = https://rha75589.apps.dynatrace.com/ui/apps/dynatrace.davis.problems/problem/-8337692701008583996_1793353805633V2
+TicketNotes = Dynatrace problem: P-26102301 - Monitoring not available | Status: ACTIVE   Category: AVAILABILITY   Priority: P1 | Impact: [ |   "Infrastructure" | ] | Started (UTC): 2026-10-30 09:50:05 | Dynatrace URL: https://rha75589.apps.dynatrace.com/ui/apps/dynatrace.davis.problems/problem/-8337692701008583996_1793353805633V2

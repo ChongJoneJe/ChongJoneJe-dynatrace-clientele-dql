@@ -1,0 +1,7 @@
+// T1.1 - dt.davis.problems exists and key fields are populated
+fetch dt.davis.problems, from: now() - 7d
+| summarize records = count(), problems = countDistinct(event.id),
+    withDisplayId = countIf(isNotNull(display_id)),
+    withAffectedIds = countIf(isNotNull(affected_entity_ids)),
+    withSmartscapeAffected = countIf(isNotNull(smartscape.affected_entities)),
+    withRootCause = countIf(isNotNull(root_cause_entity_id))

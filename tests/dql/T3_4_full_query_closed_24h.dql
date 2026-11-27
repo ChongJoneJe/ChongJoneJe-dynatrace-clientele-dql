@@ -1,0 +1,86 @@
+// T3.4 - full query with resolved window widened to 24h (edge case: closed problems)
+// =====================================================================================
+// Davis problems (P1/P2 candidates) enriched with impacted host names, IPs and tags
+// for Clientele ITSM pull integration.
+//
+// Returns ONE ROW PER PROBLEM. Paste into a Notebook to validate before wiring it into
+// the Clientele transformation (the VB.NET script embeds the same query and substitutes
+// the time windows from its Additional Arguments).
+//
+// Data model: classic entity views (dt.entity.*). These work today; Dynatrace has marked
+// them deprecated in favour of Smartscape on Grail (smartscapeNodes / dt.smartscape.*),
+// see the design doc for the migration path.
+// =====================================================================================
+
+fetch dt.davis.problems, from: now() - 7d                  // lookback must exceed the longest-running open problem you care about
+
+// 1. One record per problem: dt.davis.problems stores every update; keep the latest snapshot
+| dedup event.id, sort: { timestamp desc }
+| filter isFalseOrNull(dt.davis.is_duplicate)
+
+// 2. Which problems to hand to Clientele
+//    OPEN batch     -> event.status == "ACTIVE"
+//    RESOLVED batch -> event.status == "CLOSED" and event.end >= now() - 24h
+| filter event.status == "ACTIVE"
+      or (event.status == "CLOSED" and event.end >= now() - 24h)
+
+// 3. P1/P2 categories only (note Grail names differ from Problems API v2:
+//    SLOWDOWN = v2 PERFORMANCE)
+| filter in(event.category, array("AVAILABILITY", "ERROR", "SLOWDOWN", "RESOURCE_CONTENTION", "MONITORING_UNAVAILABLE"))
+// | filter isFalseOrNull(maintenance.is_under_maintenance)   // optional: suppress tickets during maintenance windows
+
+// 4. One row per affected / root-cause entity
+| fieldsAdd entityIds = arrayRemoveNulls(arrayDistinct(arrayConcat(affected_entity_ids, array(root_cause_entity_id))))
+| fieldsAdd entityIds = if(arraySize(entityIds) > 0, entityIds, else: array("NO_ENTITY"))   // expand drops records with empty arrays
+| expand entityId = entityIds
+
+// 5. Resolve each entity to the host(s) it runs on
+//    HOST -> itself | SERVICE -> runs_on host | PROCESS_GROUP_INSTANCE -> belongs_to host | PROCESS_GROUP -> runs_on host
+//    arrayFlatten(array(x)) normalises single-value and multi-value relationship fields to an array
+| lookup [
+      fetch dt.entity.host, from: now() - 7d
+      | fields id, entityName = entity.name, hostIds = array(id)
+      | append [ fetch dt.entity.service, from: now() - 7d
+                 | fields id, entityName = entity.name, hostIds = arrayFlatten(array(runs_on[dt.entity.host])) ]
+      | append [ fetch dt.entity.process_group_instance, from: now() - 7d
+                 | fields id, entityName = entity.name, hostIds = arrayFlatten(array(belongs_to[dt.entity.host])) ]
+      | append [ fetch dt.entity.process_group, from: now() - 7d
+                 | fields id, entityName = entity.name, hostIds = arrayFlatten(array(runs_on[dt.entity.host])) ]
+  ], sourceField: entityId, lookupField: id, prefix: "e."
+| fieldsAdd hostList = arrayRemoveNulls(e.hostIds)
+| fieldsAdd hostList = if(arraySize(hostList) > 0, hostList, else: array("NO_HOST"))
+| expand hostId = hostList
+
+// 6. Host details used by Clientele for correlation and routing
+| lookup [
+      fetch dt.entity.host, from: now() - 7d
+      | fields id, hostName = entity.name, ipAddress, dnsNames, hostGroupName, osType, tags
+  ], sourceField: hostId, lookupField: id, prefix: "host."
+
+// 7. Collapse back to one row per problem
+| summarize {
+      affectedEntityIds     = arrayRemoveNulls(collectDistinct(e.id)),
+      affectedEntityNames   = arrayRemoveNulls(collectDistinct(e.entityName)),
+      impactedHostIds       = arrayRemoveNulls(collectDistinct(host.id)),
+      impactedHostNames     = arrayRemoveNulls(collectDistinct(host.hostName)),
+      impactedIpAddresses   = arrayRemoveNulls(arrayDistinct(arrayFlatten(collectArray(host.ipAddress)))),
+      impactedDnsNames      = arrayRemoveNulls(arrayDistinct(arrayFlatten(collectArray(host.dnsNames)))),
+      hostGroups            = arrayRemoveNulls(collectDistinct(host.hostGroupName)),
+      hostTags              = arrayRemoveNulls(arrayDistinct(arrayFlatten(collectArray(host.tags)))),
+      rootCauseHostNames    = arrayRemoveNulls(collectDistinct(if(entityId == root_cause_entity_id, host.hostName)))
+  }, by: {
+      problemId             = event.id,
+      displayId             = display_id,
+      title                 = event.name,
+      category              = event.category,
+      status                = event.status,
+      startTime             = event.start,
+      endTime               = event.end,
+      impactLevel           = dt.davis.impact_level,
+      affectedUsers         = dt.davis.affected_users_count,
+      rootCauseEntityId     = root_cause_entity_id,
+      rootCauseEntityName   = root_cause_entity_name,
+      underMaintenance      = maintenance.is_under_maintenance,
+      frequentEvent         = dt.davis.is_frequent_event
+  }
+| sort startTime desc

@@ -1,0 +1,6 @@
+// T2.1b - how many hosts have IP / DNS / host group / tags (tags = routing key)
+fetch dt.entity.host, from: now() - 7d
+| fieldsAdd ipAddress, dnsNames, hostGroupName, tags
+| summarize hosts = count(),
+    withIp = countIf(arraySize(ipAddress) > 0), withDns = countIf(arraySize(dnsNames) > 0),
+    withHostGroup = countIf(isNotNull(hostGroupName)), withTags = countIf(arraySize(tags) > 0)

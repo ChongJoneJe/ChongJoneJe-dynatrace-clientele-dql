@@ -1,0 +1,13 @@
+// T2.2 - entity -> host relationships used by the main query; also proves arrayFlatten(array(x)) normalisation
+fetch dt.entity.service, from: now() - 7d
+| fieldsAdd h = arrayRemoveNulls(arrayFlatten(array(runs_on[dt.entity.host])))
+| summarize entities = count(), withHost = countIf(arraySize(h) > 0)
+| fieldsAdd source = "SERVICE runs_on"
+| append [ fetch dt.entity.process_group_instance, from: now() - 7d
+    | fieldsAdd h = arrayRemoveNulls(arrayFlatten(array(belongs_to[dt.entity.host])))
+    | summarize entities = count(), withHost = countIf(arraySize(h) > 0)
+    | fieldsAdd source = "PGI belongs_to" ]
+| append [ fetch dt.entity.process_group, from: now() - 7d
+    | fieldsAdd h = arrayRemoveNulls(arrayFlatten(array(runs_on[dt.entity.host])))
+    | summarize entities = count(), withHost = countIf(arraySize(h) > 0)
+    | fieldsAdd source = "PG runs_on" ]

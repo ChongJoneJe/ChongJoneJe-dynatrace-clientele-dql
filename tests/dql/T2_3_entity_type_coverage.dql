@@ -1,0 +1,8 @@
+// T2.3 - which affected entity types appear on P1/P2 problems (types other than HOST/SERVICE/PGI/PG will have no host)
+fetch dt.davis.problems, from: now() - 30d
+| dedup event.id, sort: { timestamp desc }
+| filter in(event.category, array("AVAILABILITY","ERROR","SLOWDOWN","RESOURCE_CONTENTION","MONITORING_UNAVAILABLE"))
+| expand entityId = affected_entity_ids
+| fieldsAdd entityType = splitString(entityId, "-")[0]
+| summarize problems = countDistinct(event.id), by: { entityType }
+| sort problems desc

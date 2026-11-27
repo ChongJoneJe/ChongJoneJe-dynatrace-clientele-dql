@@ -1,0 +1,5 @@
+// T1.2 - category/status values present in this tenant; also proves "dedup ... sort:" syntax
+fetch dt.davis.problems, from: now() - 7d
+| dedup event.id, sort: { timestamp desc }
+| summarize problems = count(), by: { event.category, event.status, dup = dt.davis.is_duplicate }
+| sort problems desc
