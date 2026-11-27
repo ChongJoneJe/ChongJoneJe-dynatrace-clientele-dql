@@ -19,8 +19,8 @@ fetch dt.davis.problems, from: now() - 7d
 | expand hostId = hostList
 | lookup [ fetch dt.entity.host, from: now() - 7d | fields id, hostName = entity.name, ipAddress, dnsNames, hostGroupName, osType, tags ], sourceField: hostId, lookupField: id, prefix: "host."
 | summarize {
-    affectedEntityIds = arrayRemoveNulls(collectDistinct(e.id)),
-    affectedEntityNames = arrayRemoveNulls(collectDistinct(e.entityName)),
+    affectedEntityIds = arrayRemoveNulls(takeFirst(affected_entity_ids)),
+    affectedEntityNames = arrayRemoveNulls(takeFirst(affected_entity_names)),
     impactedHostIds = arrayRemoveNulls(collectDistinct(host.id)),
     impactedHostNames = arrayRemoveNulls(collectDistinct(host.hostName)),
     impactedIpAddresses = arrayRemoveNulls(arrayDistinct(arrayFlatten(collectArray(host.ipAddress)))),

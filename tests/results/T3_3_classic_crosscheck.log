@@ -1,0 +1,9 @@
+P-26111340	id=MATCH	status=OK	entities=OK	hosts: HOST-65CF9609A15DFED8 SKIPPED(token lacks entities.read)
+P-26111341	id=MATCH	status=OK	entities=OK	hosts: HOST-9B2900B6519DCBD9 SKIPPED(token lacks entities.read)
+P-26111339	id=MATCH	status=OK	entities=OK	hosts: HOST-9B2900B6519DCBD9 SKIPPED(token lacks entities.read)
+P-26111336	id=MATCH	status=OK	entities=OK	hosts: HOST-124021A83548E9A8 SKIPPED(token lacks entities.read)
+P-26111334	id=MATCH	status=OK	entities=OK	hosts: HOST-9B2900B6519DCBD9 SKIPPED(token lacks entities.read)
+P-26111328	id=MATCH	status=OK	entities=OK	hosts: HOST-124021A83548E9A8 SKIPPED(token lacks entities.read)
+P-26102397	id=MATCH	status=OK	entities=OK	hosts: none
+P-26102396	id=MATCH	status=OK	entities=OK	hosts: none
+P-26102301	id=MATCH	status=OK	entities=OK	hosts: none

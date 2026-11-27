@@ -1,2 +1,2 @@
 execute: HTTP 200 state=SUCCEEDED
-records=3 execMs=44 scannedBytes=73962082 notifications=0
+records=3 execMs=39 scannedBytes=74192185 notifications=0
