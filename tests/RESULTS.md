@@ -9,7 +9,9 @@
   2. **The `Impact` value changed format.** Grail `dt.davis.impact_level` is an *array* in title case (`["Infrastructure"]`, `Environment`, `Services`, `Synthetic`), not v2's `INFRASTRUCTURE`. The script now outputs `Infrastructure`. Any Clientele rule that matches on the upper-case value must be updated.
   3. **Some problems have no host.** Problems on SYNTHETIC_TEST/LOCATION, KUBERNETES_NODE/CLUSTER, APPLICATION, HTTP_CHECK and APM_SECURITY_GATEWAY entities produce tickets with no host (T2.3). All 3 open P1s in this tenant are of that kind. Since the third fix those tickets at least carry the affected entity ID and name (e.g. `KUBERNETES_CLUSTER-… dynakube`), so routing rules can fall back to them.
   4. **No DNS names.** `dnsNames` is null on all 14 hosts and `hostGroupName` is set on only 1 of 14, so DNS name and host group can't be relied on for matching. Use host name, IP or tags instead.
-  5. **Untested category paths.** No ERROR, SLOWDOWN or MONITORING_UNAVAILABLE problem was open during the test window. Those mappings are only proven offline (mock).
+  5. **Untested category paths.** SLOWDOWN and MONITORING_UNAVAILABLE have not been seen live; they are only proven offline (mock). RESOURCE_CONTENTION → P2 was seen live on 30 Nov (P-26111375, host `ISAT-2025-09.isat.com`).
+  6. **`ResolvedWithin=15m` has no overlap with a 15-minute schedule.** One late or failed Resolved run means that closure is never picked up and the ticket stays open. Recommend `1h` if re-resolving is a no-op in Clientele (see `tests/CLIENTELE_TEST_GUIDE.md`).
+  7. **Host IPs change.** `ISAT-2025-09.isat.com` moved from 192.168.100.212 (27 Nov) to 10.222.0.117 (30 Nov). Match on host name or tags first; IP is unreliable for DHCP hosts.
 - **Client actions required:**
   - Tag every host with the owning team. Today 11 of 14 hosts have tags, and one already uses `Support Owner:Infra Team 10`.
   - Adopt the new columns: ImpactedHostNames, ImpactedIPAddresses, HostTags and RootCauseHostNames.
@@ -17,8 +19,9 @@
   - Confirm that an empty or failed Resolved run never mass-resolves tickets (T5.6).
 - **To unblock:**
   - ~~Provide a classic token and run `t1_3_compare_ids.sh`~~ Done (T1.3 PASS). The classic token still needs events.ingest for T5.5.
-  - Approve T5.5 and name a test host and service.
-  - Run T4.5 and T5.1–T5.7 in Clientele.
+  - ~~Approve T5.5~~ Not approved (no new problems may be created). Replaced by observing a real problem's lifecycle; see T5.5.
+  - Run T4.5 and T5.1–T5.7 in Clientele, following `tests/CLIENTELE_TEST_GUIDE.md`.
+  - The classic token was regenerated with `entities.read` on 30 Nov, but this session still holds the old value (401). Re-run `tests/api/t3_3_classic_crosscheck.sh` in a new session to complete the host name/IP part of T3.3.
 
 ## Assumptions
 | # | Assumption | Result | Evidence |
@@ -57,7 +60,7 @@
 | T5.2 | PRE-CHECKED / USER | Live harness, `Mode=OPEN` (after fix 3): 3 rows, all P1/CREATE_OR_UPDATE, ExternalID = Grail event.id. Host columns empty (correct for these problems), but `AffectedEntityIds`/`AffectedEntities` now filled, e.g. `KUBERNETES_CLUSTER-B52F70EA9BD4D610` / `dynakube`. | Before fix 2, `Impact` and `TicketNotes` contained raw JSON. Before fix 3 these tickets had no entity at all. |
 | T5.3 | PRE-CHECKED / USER | Live harness, `Mode=RESOLVED ResolvedWithin=24h`: 6 rows, all CLOSED/RESOLVE, with host names, IPs and affected entities filled in. `ResolvedWithin=15m`: 0 rows. | |
 | T5.4 | USER | | |
-| T5.5 | NOT RUN | open at: · ticket at: · closed at: · resolved at: | Needs explicit approval, a test host or service, and a classic token with events.ingest. |
+| T5.5 | REPLACED / USER | Creating test problems was **not approved**. Replacement: follow a problem the tenant raises on its own through Open → ticket → close → Resolved (steps in `tests/CLIENTELE_TEST_GUIDE.md`). Candidates seen live on 30 Nov 03:00 UTC: P-26111369 (AVAILABILITY/P1, host `ISAT-2022-26-ANS`) and P-26111375 (RESOURCE_CONTENTION/P2, host `ISAT-2025-09.isat.com`), both ACTIVE. The same host also had P-26111367/P-26111368 open and close within the previous 24 h. | What T5.5 adds over T5.2/T5.3: live timing (Grail ingest → Open run → ticket; close → Resolved run inside `ResolvedWithin`) and Clientele updating then resolving the *same* ticket. Not covered by the replacement: the service→host path live; it is covered statically by T3.3 (P-26111340). |
 | T5.6 | PRE-CHECKED / USER | Live harness with a bad token: exception `HTTP 401 Unauthorized`, no rows returned (re-checked in session 2). | The user still has to confirm Clientele behaviour on a failed run. |
 | T5.7 | PRE-CHECKED / USER | `grep dt0s16` across all harness output (both sessions): 0 hits | The user still has to check the Clientele logs. |
 
