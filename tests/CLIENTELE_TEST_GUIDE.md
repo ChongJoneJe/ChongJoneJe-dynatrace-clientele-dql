@@ -8,7 +8,7 @@ Tenant: `rha75589` (testing). Platform URL: `https://rha75589.apps.dynatrace.com
 
 | Item | What to do |
 |---|---|
-| **Which Clientele** | Use a Clientele **test instance**, or a test queue that nobody works from. Problem IDs are identical to the old v2 integration (A3), so in production Clientele the Resolved batch **will resolve real tickets** that the old script created. |
+| **Which Clientele** | Use a Clientele **test/UAT instance** if one exists. Otherwise, with the Clientele admin's approval, use production Clientele with *new* import tasks that write into a test queue or category that no team works from and that sends no notifications. Pointing those tasks at rha75589 can't touch existing tickets: the old integration polls the production tenant `cgw07476`, whose problem IDs differ. The collision risk only applies at cutover, when the new script points at `cgw07476`, and A3 shows that is the intended behaviour there. |
 | **Platform token** | Create a dedicated platform token (`dt0s16…`) for Clientele with only `storage:events:read`, `storage:entities:read` and `storage:buckets:read`. Don't reuse the one from the Claude session. |
 | **Network** | The Clientele server must reach `https://rha75589.apps.dynatrace.com:443`. If the server goes through a proxy, it has to allow that host. |
 | **Files to copy to the server** | `src/Dynatrace_DQL_Problems_Transform.vb`, `src/Dynatrace_Problems_Host_Enrichment.dql`, `tests/api/run_query.ps1` |
