@@ -2,3 +2,6 @@ bin/
 obj/
 *.zip
 .env
+tests/windows/state/
+tests/windows/build/
+tests/windows/lib/

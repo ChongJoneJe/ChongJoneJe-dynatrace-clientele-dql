@@ -62,10 +62,25 @@
 | T5.3 | PRE-CHECKED / USER | **S3, live harness `Mode=RESOLVED`:** `24h` gives 3 rows, all CLOSED/RESOLVE, with host `ISAT-2025-09.isat.com` / 10.222.0.117 (P1 P-26111368, P2 P-26111375 and P-26111367); `15m` gives 0 rows (run at 02:4x, last closure 02:26). Earlier: Live harness, `Mode=RESOLVED ResolvedWithin=24h`: 6 rows, all CLOSED/RESOLVE, with host names, IPs and affected entities filled in. `ResolvedWithin=15m`: 0 rows. | |
 | T5.4 | USER | | |
 | T5.5 | REPLACED / USER | Creating test problems was **not approved**. Replacement: follow a problem the tenant raises on its own through Open → ticket → close → Resolved (steps in `tests/CLIENTELE_TEST_GUIDE.md`). Candidates seen live on 30 Nov 03:00 UTC: P-26111369 (AVAILABILITY/P1, host `ISAT-2022-26-ANS`) and P-26111375 (RESOURCE_CONTENTION/P2, host `ISAT-2025-09.isat.com`), both ACTIVE. The same host also had P-26111367/P-26111368 open and close within the previous 24 h. | What T5.5 adds over T5.2/T5.3: live timing (Grail ingest → Open run → ticket; close → Resolved run inside `ResolvedWithin`) and Clientele updating then resolving the *same* ticket. Not covered by the replacement: the service→host path live; it is covered statically by T3.3 (P-26111340). |
-| T5.6 | PRE-CHECKED / USER | **S3:** bogus token → `ApplicationException ... HTTP 401 Unauthorized`, no rows. Earlier: Live harness with a bad token: exception `HTTP 401 Unauthorized`, no rows returned (re-checked in session 2). | The user still has to confirm Clientele behaviour on a failed run. |
+| T5.6 | PRE-CHECKED / USER | **Kit (S3):** a *well-formed* wrong platform token gets **HTTP 403** ("SSO authentication"); only a malformed one gets 401. Both throw, return no rows and change nothing. In Clientele, expect a 403 for a wrong or revoked token. **S3:** bogus token → `ApplicationException ... HTTP 401 Unauthorized`, no rows. Earlier: Live harness with a bad token: exception `HTTP 401 Unauthorized`, no rows returned (re-checked in session 2). | The user still has to confirm Clientele behaviour on a failed run. |
 | T5.7 | PRE-CHECKED / USER | **S3:** `grep dt0s16\|dt0c01` over `tests/results/` gives 0 hits. Earlier: `grep dt0s16` across all harness output (both sessions): 0 hits | The user still has to check the Clientele logs. |
 
 Extra checks run with the live harness, using the real `src` VB against the tenant: the duration injection guard rejected `ResolvedWithin='15m) | fieldsRemove x //'` before any request was sent.
+
+## Clientele-side test kit (`tests/windows/`)
+A Windows PowerShell 5.1 kit for our own server (e.g. the EAG host), run against rha75589, so the T5.x tests need no client involvement. See `tests/windows/README.md`.
+- **Contents:**
+  - CodeDom compile of new, old Open and old Resolved scripts × Newtonsoft 6.0.8/13.0.3 (T5.1)
+  - network/TLS/proxy checks (T4.5 on our server)
+  - a 15-minute simulated-Clientele cycle with a ticket store (T5.2–T5.4, T5.6)
+  - an analyzer against Grail ground truth (T5.5, T5.7) and an old-vs-new diff (cutover)
+- **Verified in this session (Linux, PowerShell 7.4, net8 builds standing in for CodeDom):**
+  - all 3 scripts compile as VB 10 against .NET Framework 4.8 refs with both Newtonsoft versions
+  - 2 live cycles: new and old pipelines both created the same 4 tickets (CUT 4/4 identical); repeat run 0 created; bad token 403, 0 rows
+  - analyzer T5.2–T5.7 PASS
+  - lifecycle checks exercised with back-dated runs on real closed problems: STALE_OPEN, MISSING_TICKET and resolution latency (12 min) reported as designed
+- **Still to run on Windows PowerShell 5.1 on the server:** the real CodeDom compile, and a 48 h scheduled run. Only 5.1 proves .NET Framework behaviour.
+- **Assumption to confirm once with whoever configures Clientele:** tickets are applied by `ClienteleAction` and matched on `ExternalID`. The original Resolved-batch script (now in `reference/original_clientele_resolved_script.vb`, token redacted) returns OPEN *and* CLOSED rows, so it already relies on this.
 
 ## Changes made to src/
 | Change | Why (test ID) | Files | Harness re-run |
