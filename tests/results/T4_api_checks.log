@@ -1,15 +1,15 @@
 == T4.1 connectivity + scopes
 execute: HTTP 200 state=SUCCEEDED
-records=1 execMs=49 scannedBytes=5049440 notifications=0
+records=1 execMs=43 scannedBytes=4878645 notifications=0
 {"state":"SUCCEEDED","records":1}
 == T4.2 forced polling (requestTimeoutMilliseconds=1)
 execute: HTTP 202 state=RUNNING
 poll: HTTP 200 state=SUCCEEDED
-records=3 execMs=140 scannedBytes=74250511 notifications=0
-{"state":"SUCCEEDED","records":3}
+records=4 execMs=128 scannedBytes=67605770 notifications=0
+{"state":"SUCCEEDED","records":4}
 == T4.3 full query record count
 execute: HTTP 200 state=SUCCEEDED
-records=3 execMs=151 scannedBytes=74250511 notifications=0
-3
+records=4 execMs=493 scannedBytes=67605770 notifications=0
+4
 == T4.4 bogus platform token (expect 401)
 401

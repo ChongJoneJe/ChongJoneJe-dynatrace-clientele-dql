@@ -1,4 +1,26 @@
-ROWS: 3
+ROWS: 4
+----
+SourceSystem = Dynatrace
+ExternalID = -2907757158651378550_1796001234284V2
+ExternalReference = P-26111369
+Summary = No service running for a rule
+Severity = AVAILABILITY
+SuggestedPriority = P1
+DynatraceStatus = ACTIVE
+ClienteleAction = CREATE_OR_UPDATE
+Impact = Infrastructure
+StartTimeUtc = 2026-11-30 01:13:54
+StartTimeUnixMs = 1796001234284
+AffectedEntityIds = HOST-124021A83548E9A8
+AffectedEntities = ISAT-2022-26-ANS
+ImpactedHostIds = HOST-124021A83548E9A8
+ImpactedHostNames = ISAT-2022-26-ANS
+ImpactedIPAddresses = 10.222.0.73; 172.25.32.1; 172.30.96.1
+HostTags = [Environment]dt.cost.costcenter:EXAMPLEAPP; [Environment]dt.cost.costcenter:ISATEC; [Environment]dt.cost.costcenter:costcenter008; [Environment]dt.cost.product:ANS2; [Environment]dt.cost.product:BS123456; [Environment]dt.cost.product:product123; dt.cost.product:\:ANS2; rso_id_tag_test:val_1
+UnderMaintenance = False
+FrequentEvent = False
+ProblemUrl = https://rha75589.apps.dynatrace.com/ui/apps/dynatrace.davis.problems/problem/-2907757158651378550_1796001234284V2
+TicketNotes = Dynatrace problem: P-26111369 - No service running for a rule | Status: ACTIVE   Category: AVAILABILITY   Priority: P1 | Impact: Infrastructure | Started (UTC): 2026-11-30 01:13:54 | Impacted hosts: ISAT-2022-26-ANS | Impacted IPs: 10.222.0.73; 172.25.32.1; 172.30.96.1 | Affected entities: ISAT-2022-26-ANS | Dynatrace URL: https://rha75589.apps.dynatrace.com/ui/apps/dynatrace.davis.problems/problem/-2907757158651378550_1796001234284V2
 ----
 SourceSystem = Dynatrace
 ExternalID = -3646241462601897008_1793470740000V2

@@ -1,0 +1,13 @@
+{
+  "PlatformUrl": "https://rha75589.apps.dynatrace.com",
+  "ClassicUrl": "https://rha75589.live.dynatrace.com",
+  "NewtonsoftVersions": [ "6.0.8", "13.0.3" ],
+  "RuntimeNewtonsoftVersion": "13.0.3",
+  "NewOpenArguments":     { "Mode": "OPEN" },
+  "NewResolvedArguments": { "Mode": "RESOLVED", "ResolvedWithin": "15m" },
+  "OldOpenArguments":     { "OpenFrom": "now-15m", "UseTokenInQueryString": "False", "AddJson": "False" },
+  "OldResolvedArguments": { "OpenFrom": "now-15m", "ResolvedFrom": "now-15m", "UseTokenInQueryString": "False", "AddJson": "False", "LookupEntityDetails": "True" },
+  "RunOldScripts": true,
+  "RunBadTokenCheck": true,
+  "IngestLagMinutes": 3
+}
