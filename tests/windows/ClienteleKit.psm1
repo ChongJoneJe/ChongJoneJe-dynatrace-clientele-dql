@@ -169,7 +169,8 @@ function Get-KitStoreHash($Store) {
     [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($Store | ConvertTo-Json -Depth 12 -Compress)))).Replace('-', '')
 }
 
-function Get-KitRowValue($Row, [string]$Name) { if ($Row.Contains($Name)) { [string]$Row[$Name] } else { '' } }
+# First column present in the row: the new script's 25-field names first, then the old scripts' names.
+function Get-KitRowValue($Row, [string[]]$Name) { foreach ($n in $Name) { if ($Row.Contains($n)) { return [string]$Row[$n] } }; '' }
 
 function Update-KitStore {
     param([Parameter(Mandatory)]$Store, [Parameter(Mandatory)]$Rows, [Parameter(Mandatory)][datetime]$RunTime, [string]$Step)
@@ -182,11 +183,13 @@ function Update-KitStore {
         $fields = [ordered]@{
             ExternalReference = Get-KitRowValue $r 'ExternalReference'
             Priority          = Get-KitRowValue $r 'SuggestedPriority'
-            Summary           = Get-KitRowValue $r 'Summary'
-            DynatraceStatus   = Get-KitRowValue $r 'DynatraceStatus'
-            HostNames         = Get-KitRowValue $r 'ImpactedHostNames'
-            IPAddresses       = Get-KitRowValue $r 'ImpactedIPAddresses'
+            Summary           = Get-KitRowValue $r 'Title', 'Summary'
+            DynatraceStatus   = Get-KitRowValue $r 'Status', 'DynatraceStatus'
+            HostNames         = Get-KitRowValue $r 'ImpactedHosts', 'ImpactedHostNames'
+            IPAddresses       = Get-KitRowValue $r 'ImpactedIPs', 'ImpactedIPAddresses'
             HostTags          = Get-KitRowValue $r 'HostTags'
+            OwnerTeam         = Get-KitRowValue $r 'OwnerTeam'
+            ChangeHash        = Get-KitRowValue $r 'ChangeHash'
             AffectedEntities  = Get-KitRowValue $r 'AffectedEntities'
         }
         $t = if ($Store.Contains($id)) { $Store[$id] } else { $null }
@@ -220,9 +223,10 @@ function Update-KitStore {
 function Select-KitRowSummary($Row) {
     [ordered]@{
         ExternalID = Get-KitRowValue $Row 'ExternalID'; Ref = Get-KitRowValue $Row 'ExternalReference'
-        Priority = Get-KitRowValue $Row 'SuggestedPriority'; Severity = Get-KitRowValue $Row 'Severity'
-        Status = Get-KitRowValue $Row 'DynatraceStatus'; Action = Get-KitRowValue $Row 'ClienteleAction'
-        Hosts = Get-KitRowValue $Row 'ImpactedHostNames'; IPs = Get-KitRowValue $Row 'ImpactedIPAddresses'
+        Priority = Get-KitRowValue $Row 'SuggestedPriority'; Severity = Get-KitRowValue $Row 'Category', 'Severity'
+        Status = Get-KitRowValue $Row 'Status', 'DynatraceStatus'; Action = Get-KitRowValue $Row 'ClienteleAction'
+        Hosts = Get-KitRowValue $Row 'ImpactedHosts', 'ImpactedHostNames'; IPs = Get-KitRowValue $Row 'ImpactedIPs', 'ImpactedIPAddresses'
+        Owner = Get-KitRowValue $Row 'OwnerTeam'; ChangeHash = Get-KitRowValue $Row 'ChangeHash'
     }
 }
 

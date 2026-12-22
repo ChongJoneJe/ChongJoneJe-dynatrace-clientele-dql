@@ -4,6 +4,7 @@ fetch dt.davis.problems, from: now() - 7d
 | filter event.status == "ACTIVE" or (event.status == "CLOSED" and event.end >= now() - 15m)
 | filter in(event.category, array("AVAILABILITY", "ERROR", "SLOWDOWN", "RESOURCE_CONTENTION", "MONITORING_UNAVAILABLE"))
 | filter isFalseOrNull(maintenance.is_under_maintenance)
+| fieldsAdd problemHostNames = host.name, davisHosts = arrayRemoveNulls(arrayFlatten(array(dt.entity.host)))
 | fieldsAdd entityIds = arrayRemoveNulls(arrayDistinct(arrayConcat(affected_entity_ids, array(root_cause_entity_id))))
 | fieldsAdd entityIds = if(arraySize(entityIds) > 0, entityIds, else: array("NO_ENTITY"))
 | expand entityId = entityIds
@@ -14,25 +15,32 @@ fetch dt.davis.problems, from: now() - 7d
     | append [ fetch dt.entity.process_group_instance, from: now() - 7d | fields id, entityName = entity.name, hostIds = arrayFlatten(array(belongs_to[dt.entity.host])) ]
     | append [ fetch dt.entity.process_group, from: now() - 7d | fields id, entityName = entity.name, hostIds = arrayFlatten(array(runs_on[dt.entity.host])) ]
   ], sourceField: entityId, lookupField: id, prefix: "e."
-| fieldsAdd hostList = arrayRemoveNulls(e.hostIds)
+| fieldsAdd hostList = if(arraySize(davisHosts) > 0, davisHosts, else: arrayRemoveNulls(e.hostIds))
 | fieldsAdd hostList = if(arraySize(hostList) > 0, hostList, else: array("NO_HOST"))
 | expand hostId = hostList
-| lookup [ fetch dt.entity.host, from: now() - 7d | fields id, hostName = entity.name, ipAddress, dnsNames, hostGroupName, osType, tags ], sourceField: hostId, lookupField: id, prefix: "host."
+| lookup [ fetch dt.entity.host, from: now() - 7d | fields id, hostName = entity.name, ipAddress, hostGroupName ], sourceField: hostId, lookupField: id, prefix: "h."
 | summarize {
+    displayId = takeFirst(display_id), title = takeFirst(event.name), category = takeFirst(event.category),
+    status = takeFirst(event.status), startTime = takeFirst(event.start), endTime = takeFirst(event.end),
+    durationNs = takeFirst(resolved_problem_duration), description = takeFirst(event.description),
+    rootCauseEntityId = takeFirst(root_cause_entity_id), rootCauseEntityName = takeFirst(root_cause_entity_name),
+    rootCauseDisplayName = takeFirst(root_cause.smartscape_entity[name]),
     affectedEntityIds = arrayRemoveNulls(takeFirst(affected_entity_ids)),
     affectedEntityNames = arrayRemoveNulls(takeFirst(affected_entity_names)),
-    impactedHostIds = arrayRemoveNulls(collectDistinct(host.id)),
-    impactedHostNames = arrayRemoveNulls(collectDistinct(host.hostName)),
-    impactedIpAddresses = arrayRemoveNulls(arrayDistinct(arrayFlatten(collectArray(host.ipAddress)))),
-    impactedDnsNames = arrayRemoveNulls(arrayDistinct(arrayFlatten(collectArray(host.dnsNames)))),
-    hostGroups = arrayRemoveNulls(collectDistinct(host.hostGroupName)),
-    hostTags = arrayRemoveNulls(arrayDistinct(arrayFlatten(collectArray(host.tags)))),
-    rootCauseHostNames = arrayRemoveNulls(collectDistinct(if(entityId == root_cause_entity_id, host.hostName)))
-  }, by: {
-    problemId = event.id, displayId = display_id, title = event.name, category = event.category,
-    status = event.status, startTime = event.start, endTime = event.end,
-    impactLevel = dt.davis.impact_level, affectedUsers = dt.davis.affected_users_count,
-    rootCauseEntityId = root_cause_entity_id, rootCauseEntityName = root_cause_entity_name,
-    underMaintenance = maintenance.is_under_maintenance, frequentEvent = dt.davis.is_frequent_event
-  }
+    problemHostNames = arrayRemoveNulls(takeFirst(problemHostNames)),
+    eventIds = arrayRemoveNulls(takeFirst(dt.davis.event_ids)),
+    alertingProfiles = arrayRemoveNulls(takeFirst(labels.alerting_profile)),
+    entityTags = arrayRemoveNulls(takeFirst(entity_tags)),
+    application = takeFirst(primary_tags.application), securityContext = takeFirst(dt.security_context),
+    costCentre = takeFirst(dt.cost.costcenter),
+    cloudProvider = takeFirst(cloud.provider), cloudRegion = takeFirst(cloud.region),
+    azureLocation = takeFirst(azure.location), azureResourceGroup = takeFirst(azure.resource.group),
+    awsAccountId = takeFirst(aws.account.id), gcpProjectId = takeFirst(gcp.project.id),
+    k8sCluster = takeFirst(k8s.cluster.name), k8sNamespace = takeFirst(k8s.namespace.name), k8sWorkload = takeFirst(k8s.workload.name),
+    impactedHostIds = arrayRemoveNulls(collectDistinct(h.id)),
+    impactedHostNames = arrayRemoveNulls(collectDistinct(h.hostName)),
+    impactedIpAddresses = arrayRemoveNulls(arrayDistinct(arrayFlatten(collectArray(h.ipAddress)))),
+    hostGroups = arrayRemoveNulls(collectDistinct(h.hostGroupName)),
+    rootCauseHostNames = arrayRemoveNulls(collectDistinct(if(entityId == root_cause_entity_id and in(hostId, e.hostIds), h.hostName)))
+  }, by: { problemId = event.id }
 | sort startTime desc

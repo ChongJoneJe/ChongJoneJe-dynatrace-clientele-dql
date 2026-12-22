@@ -12,16 +12,25 @@ Imports System.Collections.Generic
 Imports System.Globalization
 Imports System.Net
 Imports System.Net.Http
+Imports System.Security.Cryptography
 Imports Newtonsoft.Json
 Imports Newtonsoft.Json.Linq
 
 ' ADDITIONAL REFERENCES REQUIRED: System.Net.Http.dll, Newtonsoft.Json.dll, System.Core.dll
 '
 ' Clientele ITSM transformation script - Dynatrace Davis problems via the Grail DQL Query API.
-' Each row is one P1/P2 Davis problem, enriched with the impacted host names, IP addresses,
-' DNS names, host groups and host tags so Clientele can correlate servers and route tickets.
+' Each row is one P1/P2 Davis problem as a case record (25 columns) built so the support team
+' can identify the issue, drill into it and cite it in later cases:
+'   Reference   CaseHeadline, ExternalReference (problem number), ExternalID (problem id), ProblemUrl
+'   What        Title, SuggestedPriority, Category, Status, IssueDetail, StartUtc, EndUtc, DurationMin
+'   Where       RootCause, AffectedEntities, ImpactedHosts, ImpactedIPs, Platform
+'   Evidence    EvidenceEvents, EvidenceQuery
+'   Owner       OwnerTeam, OwnerSource, AlertingProfiles
+'   Integration ClienteleAction, ChangeHash, TicketNotes
 '
 ' Clientele should use ExternalID (Dynatrace problem event.id) as the unique matching key.
+' ChangeHash changes only when the case content changes (status, issue, root cause, hosts, IPs,
+' evidence, owner), so Clientele can skip updates when it is unchanged.
 '
 ' Additional arguments (set per batch in Clientele):
 '   DynatracePlatformUrl   https://<env-id>.apps.dynatrace.com                 (required)
@@ -32,16 +41,29 @@ Imports Newtonsoft.Json.Linq
 '   ResolvedWithin         DQL duration, closed problems ended within            (default 15m)
 '   OpenCreatedWithin      DQL duration, only open problems started within; blank = all open (default blank)
 '   ExcludeMaintenance     True/False - drop problems raised under a maintenance window (default False)
+'   ExcludeMuted           True/False - drop problems muted in Dynatrace         (default False)
+'   ExcludeFrequent        True/False - drop problems Davis flags as frequent    (default False)
+'   OwnerTagKey            entity tag key that names the owning team             (default Support Owner)
 '   ProblemUrlTemplate     {PlatformUrl}, {ProblemId}, {DisplayId} placeholders
 '   RequestTimeoutMs       how long one execute/poll call may wait for a result   (default 10000)
-'   MaxWaitSeconds         total time to wait for the query to finish            (default 120)
+'   MaxWaitSeconds         total time to wait for each query to finish           (default 120)
 '   MaxResultRecords       safety cap; the run fails rather than silently truncating (default 5000)
 '   AddJson                True/False - add the raw DQL record as a Json column  (default False)
+'
+' OwnerTeam is the first value found in this order: OwnerTagKey entity tag, primary_tags.application,
+' dt.security_context, dt.cost.costcenter, k8s namespace, host group. OwnerSource says which one.
 
 Public Class TransformationScript
 
 	Private Const QueryExecutePath As String = "/platform/storage/query/v1/query:execute"
 	Private Const QueryPollPath As String = "/platform/storage/query/v1/query:poll"
+	Private Const EvidenceIdsPerQuery As Integer = 200
+
+	Private Class EvidenceEvent
+		Public Name As String
+		Public EventType As String
+		Public Query As String
+	End Class
 
 	Public Sub Transform(ByVal dt As System.Data.DataTable, ByVal additionalArguments As SortedList)
 
@@ -54,6 +76,9 @@ Public Class TransformationScript
 		Dim resolvedWithin As String = Me.GetDurationArgument(additionalArguments, "ResolvedWithin", "15m")
 		Dim openCreatedWithin As String = Me.GetDurationArgument(additionalArguments, "OpenCreatedWithin", String.Empty)
 		Dim excludeMaintenance As Boolean = Me.GetBooleanArgument(additionalArguments, "ExcludeMaintenance", False)
+		Dim excludeMuted As Boolean = Me.GetBooleanArgument(additionalArguments, "ExcludeMuted", False)
+		Dim excludeFrequent As Boolean = Me.GetBooleanArgument(additionalArguments, "ExcludeFrequent", False)
+		Dim ownerTagKey As String = Me.GetArgument(additionalArguments, "OwnerTagKey", "Support Owner")
 		Dim problemUrlTemplate As String = Me.GetArgument(additionalArguments, "ProblemUrlTemplate", "{PlatformUrl}/ui/apps/dynatrace.davis.problems/problem/{ProblemId}")
 		Dim requestTimeoutMs As Integer = Me.GetIntegerArgument(additionalArguments, "RequestTimeoutMs", 10000)
 		Dim maxWaitSeconds As Integer = Me.GetIntegerArgument(additionalArguments, "MaxWaitSeconds", 120)
@@ -67,7 +92,7 @@ Public Class TransformationScript
 
 		Me.DefineColumns(dt, addJson)
 
-		Dim query As String = Me.BuildQuery(mode, problemLookback, resolvedWithin, openCreatedWithin, excludeMaintenance)
+		Dim query As String = Me.BuildQuery(mode, problemLookback, resolvedWithin, openCreatedWithin, excludeMaintenance, excludeMuted, excludeFrequent)
 
 		Using httpClient As New HttpClient()
 			httpClient.Timeout = TimeSpan.FromSeconds(Math.Max(30, (requestTimeoutMs \ 1000) + 30))
@@ -79,8 +104,17 @@ Public Class TransformationScript
 			If records Is Nothing Then records = New JArray()
 			If records.Count >= maxResultRecords Then Throw New ApplicationException("DQL result reached MaxResultRecords (" + maxResultRecords.ToString() + "); narrow the query or raise the cap so no problems are silently dropped.")
 
+			' Query 2: evidence events. A failure here must not stop tickets being raised, so the
+			' rows are still written and TicketNotes says the evidence could not be read.
+			Dim evidence As Dictionary(Of String, EvidenceEvent) = Nothing
+			Try
+				evidence = Me.FetchEvidence(httpClient, platformUrl, records, problemLookback, requestTimeoutMs, maxWaitSeconds)
+			Catch ex As Exception
+				evidence = Nothing
+			End Try
+
 			For Each record As JToken In records
-				Me.AddProblemRow(dt, record, platformUrl, problemUrlTemplate, addJson)
+				Me.AddProblemRow(dt, record, evidence, platformUrl, problemUrlTemplate, ownerTagKey, addJson)
 			Next
 		End Using
 
@@ -88,10 +122,11 @@ Public Class TransformationScript
 	End Sub
 
 	' -------------------------------------------------------------------------------------
-	' DQL
+	' DQL (keep identical in logic to src/Dynatrace_Problems_Host_Enrichment.dql and
+	' src/Dynatrace_Problem_Evidence_Events.dql)
 	' -------------------------------------------------------------------------------------
 
-	Private Function BuildQuery(ByVal mode As String, ByVal problemLookback As String, ByVal resolvedWithin As String, ByVal openCreatedWithin As String, ByVal excludeMaintenance As Boolean) As String
+	Private Function BuildQuery(ByVal mode As String, ByVal problemLookback As String, ByVal resolvedWithin As String, ByVal openCreatedWithin As String, ByVal excludeMaintenance As Boolean, ByVal excludeMuted As Boolean, ByVal excludeFrequent As Boolean) As String
 		Dim openClause As String = "event.status == ""ACTIVE"""
 		If Not String.IsNullOrEmpty(openCreatedWithin) Then openClause = "(" + openClause + " and event.start >= now() - " + openCreatedWithin + ")"
 		Dim resolvedClause As String = "(event.status == ""CLOSED"" and event.end >= now() - " + resolvedWithin + ")"
@@ -109,6 +144,9 @@ Public Class TransformationScript
 		q.AppendLine("| filter " + statusClause)
 		q.AppendLine("| filter in(event.category, array(""AVAILABILITY"", ""ERROR"", ""SLOWDOWN"", ""RESOURCE_CONTENTION"", ""MONITORING_UNAVAILABLE""))")
 		If excludeMaintenance Then q.AppendLine("| filter isFalseOrNull(maintenance.is_under_maintenance)")
+		If excludeMuted Then q.AppendLine("| filter isNull(dt.davis.mute.status) or dt.davis.mute.status != ""MUTED""")
+		If excludeFrequent Then q.AppendLine("| filter isFalseOrNull(dt.davis.is_frequent_event)")
+		q.AppendLine("| fieldsAdd problemHostNames = host.name, davisHosts = arrayRemoveNulls(arrayFlatten(array(dt.entity.host)))")
 		q.AppendLine("| fieldsAdd entityIds = arrayRemoveNulls(arrayDistinct(arrayConcat(affected_entity_ids, array(root_cause_entity_id))))")
 		q.AppendLine("| fieldsAdd entityIds = if(arraySize(entityIds) > 0, entityIds, else: array(""NO_ENTITY""))")
 		q.AppendLine("| expand entityId = entityIds")
@@ -119,29 +157,77 @@ Public Class TransformationScript
 		q.AppendLine("    | append [ fetch dt.entity.process_group_instance, from: now() - " + problemLookback + " | fields id, entityName = entity.name, hostIds = arrayFlatten(array(belongs_to[dt.entity.host])) ]")
 		q.AppendLine("    | append [ fetch dt.entity.process_group, from: now() - " + problemLookback + " | fields id, entityName = entity.name, hostIds = arrayFlatten(array(runs_on[dt.entity.host])) ]")
 		q.AppendLine("  ], sourceField: entityId, lookupField: id, prefix: ""e.""")
-		q.AppendLine("| fieldsAdd hostList = arrayRemoveNulls(e.hostIds)")
+		q.AppendLine("| fieldsAdd hostList = if(arraySize(davisHosts) > 0, davisHosts, else: arrayRemoveNulls(e.hostIds))")
 		q.AppendLine("| fieldsAdd hostList = if(arraySize(hostList) > 0, hostList, else: array(""NO_HOST""))")
 		q.AppendLine("| expand hostId = hostList")
-		q.AppendLine("| lookup [ fetch dt.entity.host, from: now() - " + problemLookback + " | fields id, hostName = entity.name, ipAddress, dnsNames, hostGroupName, osType, tags ], sourceField: hostId, lookupField: id, prefix: ""host.""")
+		q.AppendLine("| lookup [ fetch dt.entity.host, from: now() - " + problemLookback + " | fields id, hostName = entity.name, ipAddress, hostGroupName ], sourceField: hostId, lookupField: id, prefix: ""h.""")
 		q.AppendLine("| summarize {")
+		q.AppendLine("    displayId = takeFirst(display_id), title = takeFirst(event.name), category = takeFirst(event.category),")
+		q.AppendLine("    status = takeFirst(event.status), startTime = takeFirst(event.start), endTime = takeFirst(event.end),")
+		q.AppendLine("    durationNs = takeFirst(resolved_problem_duration), description = takeFirst(event.description),")
+		q.AppendLine("    rootCauseEntityId = takeFirst(root_cause_entity_id), rootCauseEntityName = takeFirst(root_cause_entity_name),")
+		q.AppendLine("    rootCauseDisplayName = takeFirst(root_cause.smartscape_entity[name]),")
 		q.AppendLine("    affectedEntityIds = arrayRemoveNulls(takeFirst(affected_entity_ids)),")
 		q.AppendLine("    affectedEntityNames = arrayRemoveNulls(takeFirst(affected_entity_names)),")
-		q.AppendLine("    impactedHostIds = arrayRemoveNulls(collectDistinct(host.id)),")
-		q.AppendLine("    impactedHostNames = arrayRemoveNulls(collectDistinct(host.hostName)),")
-		q.AppendLine("    impactedIpAddresses = arrayRemoveNulls(arrayDistinct(arrayFlatten(collectArray(host.ipAddress)))),")
-		q.AppendLine("    impactedDnsNames = arrayRemoveNulls(arrayDistinct(arrayFlatten(collectArray(host.dnsNames)))),")
-		q.AppendLine("    hostGroups = arrayRemoveNulls(collectDistinct(host.hostGroupName)),")
-		q.AppendLine("    hostTags = arrayRemoveNulls(arrayDistinct(arrayFlatten(collectArray(host.tags)))),")
-		q.AppendLine("    rootCauseHostNames = arrayRemoveNulls(collectDistinct(if(entityId == root_cause_entity_id, host.hostName)))")
-		q.AppendLine("  }, by: {")
-		q.AppendLine("    problemId = event.id, displayId = display_id, title = event.name, category = event.category,")
-		q.AppendLine("    status = event.status, startTime = event.start, endTime = event.end,")
-		q.AppendLine("    impactLevel = dt.davis.impact_level, affectedUsers = dt.davis.affected_users_count,")
-		q.AppendLine("    rootCauseEntityId = root_cause_entity_id, rootCauseEntityName = root_cause_entity_name,")
-		q.AppendLine("    underMaintenance = maintenance.is_under_maintenance, frequentEvent = dt.davis.is_frequent_event")
-		q.AppendLine("  }")
+		q.AppendLine("    problemHostNames = arrayRemoveNulls(takeFirst(problemHostNames)),")
+		q.AppendLine("    eventIds = arrayRemoveNulls(takeFirst(dt.davis.event_ids)),")
+		q.AppendLine("    alertingProfiles = arrayRemoveNulls(takeFirst(labels.alerting_profile)),")
+		q.AppendLine("    entityTags = arrayRemoveNulls(takeFirst(entity_tags)),")
+		q.AppendLine("    application = takeFirst(primary_tags.application), securityContext = takeFirst(dt.security_context),")
+		q.AppendLine("    costCentre = takeFirst(dt.cost.costcenter),")
+		q.AppendLine("    cloudProvider = takeFirst(cloud.provider), cloudRegion = takeFirst(cloud.region),")
+		q.AppendLine("    azureLocation = takeFirst(azure.location), azureResourceGroup = takeFirst(azure.resource.group),")
+		q.AppendLine("    awsAccountId = takeFirst(aws.account.id), gcpProjectId = takeFirst(gcp.project.id),")
+		q.AppendLine("    k8sCluster = takeFirst(k8s.cluster.name), k8sNamespace = takeFirst(k8s.namespace.name), k8sWorkload = takeFirst(k8s.workload.name),")
+		q.AppendLine("    impactedHostIds = arrayRemoveNulls(collectDistinct(h.id)),")
+		q.AppendLine("    impactedHostNames = arrayRemoveNulls(collectDistinct(h.hostName)),")
+		q.AppendLine("    impactedIpAddresses = arrayRemoveNulls(arrayDistinct(arrayFlatten(collectArray(h.ipAddress)))),")
+		q.AppendLine("    hostGroups = arrayRemoveNulls(collectDistinct(h.hostGroupName)),")
+		q.AppendLine("    rootCauseHostNames = arrayRemoveNulls(collectDistinct(if(entityId == root_cause_entity_id and in(hostId, e.hostIds), h.hostName)))")
+		q.AppendLine("  }, by: { problemId = event.id }")
 		q.AppendLine("| sort startTime desc")
 		Return q.ToString()
+	End Function
+
+	' eventIds are validated against a strict pattern before being placed in the DQL string.
+	Private Function BuildEvidenceQuery(ByVal eventIds As List(Of String), ByVal problemLookback As String) As String
+		Dim quoted As New List(Of String)()
+		For Each id As String In eventIds
+			quoted.Add("""" + id + """")
+		Next
+		Dim q As New StringBuilder()
+		q.AppendLine("fetch dt.davis.events, from: now() - " + problemLookback)
+		q.AppendLine("| filter in(event.id, array(" + String.Join(", ", quoted.ToArray()) + "))")
+		q.AppendLine("| dedup event.id, sort: { timestamp desc }")
+		q.AppendLine("| fields eventId = event.id, eventName = event.name, eventType = event.type, eventQuery = dt.query")
+		Return q.ToString()
+	End Function
+
+	Private Function FetchEvidence(ByVal httpClient As HttpClient, ByVal platformUrl As String, ByVal records As JArray, ByVal problemLookback As String, ByVal requestTimeoutMs As Integer, ByVal maxWaitSeconds As Integer) As Dictionary(Of String, EvidenceEvent)
+		Dim evidence As New Dictionary(Of String, EvidenceEvent)(StringComparer.Ordinal)
+		Dim ids As New List(Of String)()
+		Dim seen As New HashSet(Of String)(StringComparer.Ordinal)
+		For Each record As JToken In records
+			For Each id As String In Me.ToList(record("eventIds"))
+				If Regex.IsMatch(id, "^[A-Za-z0-9_.:\-]{1,200}$") AndAlso seen.Add(id) Then ids.Add(id)
+			Next
+		Next
+		For start As Integer = 0 To ids.Count - 1 Step EvidenceIdsPerQuery
+			Dim chunk As List(Of String) = ids.GetRange(start, Math.Min(EvidenceIdsPerQuery, ids.Count - start))
+			Dim result As JObject = Me.RunQuery(httpClient, platformUrl, Me.BuildEvidenceQuery(chunk, problemLookback), requestTimeoutMs, maxWaitSeconds, EvidenceIdsPerQuery * 2)
+			Dim eventRecords As JArray = TryCast(result("records"), JArray)
+			If eventRecords Is Nothing Then Continue For
+			For Each ev As JToken In eventRecords
+				Dim id As String = Me.TokenText(ev("eventId"))
+				If String.IsNullOrEmpty(id) OrElse evidence.ContainsKey(id) Then Continue For
+				Dim item As New EvidenceEvent()
+				item.Name = Me.TokenText(ev("eventName"))
+				item.EventType = Me.TokenText(ev("eventType"))
+				item.Query = Me.TokenText(ev("eventQuery"))
+				evidence.Add(id, item)
+			Next
+		Next
+		Return evidence
 	End Function
 
 	' -------------------------------------------------------------------------------------
@@ -207,90 +293,234 @@ Public Class TransformationScript
 		dt.Columns.Clear()
 		dt.Rows.Clear()
 		For Each columnName As String In New String() {
-			"SourceSystem", "ExternalID", "ExternalReference", "Summary", "Severity", "SuggestedPriority",
-			"DynatraceStatus", "ClienteleAction", "Impact", "AffectedUsers",
-			"StartTimeUtc", "EndTimeUtc", "StartTimeUnixMs", "EndTimeUnixMs",
-			"AffectedEntityIds", "AffectedEntities", "RootCauseEntity", "RootCauseHostNames",
-			"ImpactedHostIds", "ImpactedHostNames", "ImpactedIPAddresses", "ImpactedDnsNames",
-			"HostGroups", "HostTags", "UnderMaintenance", "FrequentEvent",
-			"ProblemUrl", "TicketNotes"}
+			"CaseHeadline", "ExternalReference", "ExternalID", "ProblemUrl",
+			"Title", "SuggestedPriority", "Category", "Status", "IssueDetail", "StartUtc", "EndUtc", "DurationMin",
+			"RootCause", "AffectedEntities", "ImpactedHosts", "ImpactedIPs", "Platform",
+			"EvidenceEvents", "EvidenceQuery",
+			"OwnerTeam", "OwnerSource", "AlertingProfiles",
+			"ClienteleAction", "ChangeHash", "TicketNotes"}
 			dt.Columns.Add(columnName)
 		Next
 		If addJson Then dt.Columns.Add("Json")
 	End Sub
 
-	Private Sub AddProblemRow(ByVal dt As DataTable, ByVal record As JToken, ByVal platformUrl As String, ByVal problemUrlTemplate As String, ByVal addJson As Boolean)
+	Private Sub AddProblemRow(ByVal dt As DataTable, ByVal record As JToken, ByVal evidence As Dictionary(Of String, EvidenceEvent), ByVal platformUrl As String, ByVal problemUrlTemplate As String, ByVal ownerTagKey As String, ByVal addJson As Boolean)
 		Dim problemId As String = Me.TokenText(record("problemId"))
 		If String.IsNullOrEmpty(problemId) Then Return
 
 		Dim category As String = Me.TokenText(record("category"))
-		Dim suggestedPriority As String = Me.MapPriority(category)
-		If suggestedPriority <> "P1" AndAlso suggestedPriority <> "P2" Then Return
+		Dim priority As String = Me.MapPriority(category)
+		If priority <> "P1" AndAlso priority <> "P2" Then Return
 
 		Dim displayId As String = Me.TokenText(record("displayId"))
 		Dim title As String = Me.TokenText(record("title"))
 		Dim status As String = Me.TokenText(record("status"))
-		Dim impact As String = Me.JoinArray(record("impactLevel"), ", ")   ' Grail: array of strings, e.g. ["Infrastructure"]
 		Dim startUtc As DateTimeOffset? = Me.ParseGrailTimestamp(record("startTime"))
 		Dim endUtc As DateTimeOffset? = Me.ParseGrailTimestamp(record("endTime"))
-
-		Dim affectedEntityIds As String = Me.JoinArray(record("affectedEntityIds"), "; ")
-		Dim affectedEntities As String = Me.JoinArray(record("affectedEntityNames"), "; ")
-		Dim rootCause As String = Me.TokenText(record("rootCauseEntityName"))
-		Dim rootCauseId As String = Me.TokenText(record("rootCauseEntityId"))
-		If Not String.IsNullOrEmpty(rootCauseId) Then rootCause = If(String.IsNullOrEmpty(rootCause), rootCauseId, rootCause + " [" + rootCauseId + "]")
-		Dim rootCauseHosts As String = Me.JoinArray(record("rootCauseHostNames"), "; ")
-		Dim hostIds As String = Me.JoinArray(record("impactedHostIds"), "; ")
-		Dim hostNames As String = Me.JoinArray(record("impactedHostNames"), "; ")
-		Dim ipAddresses As String = Me.JoinArray(record("impactedIpAddresses"), "; ")
-		Dim dnsNames As String = Me.JoinArray(record("impactedDnsNames"), "; ")
-		Dim hostGroups As String = Me.JoinArray(record("hostGroups"), "; ")
-		Dim hostTags As String = Me.JoinArray(record("hostTags"), "; ")
-
-		Dim action As String = If(String.Equals(status, "CLOSED", StringComparison.OrdinalIgnoreCase), "RESOLVE", "CREATE_OR_UPDATE")
 		Dim problemUrl As String = problemUrlTemplate.Replace("{PlatformUrl}", platformUrl).Replace("{ProblemId}", Uri.EscapeDataString(problemId)).Replace("{DisplayId}", Uri.EscapeDataString(displayId))
 
+		' What happened: the threshold lines Davis writes as "- ..." bullets in event.description
+		Dim issueLines As New List(Of String)()
+		For Each line As String In Me.TokenText(record("description")).Split(New Char() {Convert.ToChar(10)}, StringSplitOptions.RemoveEmptyEntries)
+			Dim trimmed As String = line.Trim()
+			If trimmed.StartsWith("- ", StringComparison.Ordinal) AndAlso Not issueLines.Contains(trimmed.Substring(2).Trim()) Then issueLines.Add(trimmed.Substring(2).Trim())
+		Next
+		Dim issueDetail As String = String.Join("; ", issueLines.ToArray())
+
+		Dim durationMin As String = String.Empty
+		If String.Equals(status, "CLOSED", StringComparison.OrdinalIgnoreCase) Then
+			Dim durationNs As Long
+			If Long.TryParse(Me.TokenText(record("durationNs")), NumberStyles.Integer, CultureInfo.InvariantCulture, durationNs) Then
+				durationMin = Math.Round(durationNs / 60000000000.0).ToString(CultureInfo.InvariantCulture)
+			ElseIf startUtc.HasValue AndAlso endUtc.HasValue Then
+				durationMin = Math.Round((endUtc.Value - startUtc.Value).TotalMinutes).ToString(CultureInfo.InvariantCulture)
+			End If
+		End If
+
+		' Where
+		Dim rootCauseId As String = Me.TokenText(record("rootCauseEntityId"))
+		Dim rootCauseName As String = Me.TokenText(record("rootCauseDisplayName"))
+		If String.IsNullOrEmpty(rootCauseName) Then rootCauseName = Me.TokenText(record("rootCauseEntityName"))
+		Dim rootCause As String = String.Empty
+		If Not String.IsNullOrEmpty(rootCauseId) Then rootCause = If(String.IsNullOrEmpty(rootCauseName), rootCauseId, rootCauseName + " [" + rootCauseId + "]")
+
+		' Ids and names are parallel arrays, so they are read without de-duplication to keep them aligned
+		Dim affectedIds As List(Of String) = Me.ToParallelList(record("affectedEntityIds"))
+		Dim affectedNames As List(Of String) = Me.ToParallelList(record("affectedEntityNames"))
+		Dim affected As New List(Of String)()
+		For i As Integer = 0 To affectedIds.Count - 1
+			affected.Add(If(i < affectedNames.Count, affectedNames(i) + " [" + affectedIds(i) + "]", affectedIds(i)))
+		Next
+
+		' Root-cause hosts first, then the others in name order, so the list (and ChangeHash) is stable
+		Dim hosts As List(Of String) = Me.ToList(record("rootCauseHostNames"))
+		Dim otherHosts As List(Of String) = Me.ToList(record("impactedHostNames"))
+		otherHosts.Sort(StringComparer.OrdinalIgnoreCase)
+		For Each h As String In otherHosts
+			If Not Me.ContainsIgnoreCase(hosts, h) Then hosts.Add(h)
+		Next
+		Dim aliases As New List(Of String)()
+		For Each a As String In Me.ToList(record("problemHostNames"))
+			Dim related As Boolean = False
+			For Each h As String In hosts
+				If String.Equals(a, h, StringComparison.OrdinalIgnoreCase) OrElse h.StartsWith(a + ".", StringComparison.OrdinalIgnoreCase) OrElse a.StartsWith(h + ".", StringComparison.OrdinalIgnoreCase) Then related = True
+			Next
+			If Not related AndAlso Not Me.ContainsIgnoreCase(aliases, a) Then aliases.Add(a)
+		Next
+		Dim impactedHosts As String
+		If hosts.Count = 0 Then
+			impactedHosts = String.Join("; ", aliases.ToArray())
+		ElseIf aliases.Count = 0 Then
+			impactedHosts = String.Join("; ", hosts.ToArray())
+		ElseIf hosts.Count = 1 Then
+			impactedHosts = hosts(0) + " (also: " + String.Join(", ", aliases.ToArray()) + ")"
+		Else
+			impactedHosts = String.Join("; ", hosts.ToArray()) + "; also: " + String.Join(", ", aliases.ToArray())
+		End If
+
+		Dim ips As List(Of String) = Me.ToList(record("impactedIpAddresses"))
+		ips.Sort(StringComparer.Ordinal)
+		Dim impactedIps As String = String.Join("; ", ips.ToArray())
+
+		Dim platform As String = String.Empty
+		Dim provider As String = Me.JoinArray(record("cloudProvider"), ", ")
+		If provider.Length > 0 Then
+			Dim parts As New List(Of String)()
+			parts.Add(provider.Substring(0, 1).ToUpperInvariant() + provider.Substring(1).ToLowerInvariant())
+			Dim region As String = Me.FirstNonEmpty(Me.JoinArray(record("cloudRegion"), ", "), Me.JoinArray(record("azureLocation"), ", "))
+			Dim account As String = Me.FirstNonEmpty(Me.JoinArray(record("azureResourceGroup"), ", "), Me.FirstNonEmpty(Me.JoinArray(record("awsAccountId"), ", "), Me.JoinArray(record("gcpProjectId"), ", ")))
+			If region.Length > 0 Then parts.Add(region)
+			If account.Length > 0 Then parts.Add(account)
+			platform = String.Join(" · ", parts.ToArray())
+		Else
+			Dim k8s As New List(Of String)()
+			For Each fieldName As String In New String() {"k8sCluster", "k8sNamespace", "k8sWorkload"}
+				Dim v As String = Me.JoinArray(record(fieldName), ", ")
+				If v.Length > 0 Then k8s.Add(v)
+			Next
+			If Me.JoinArray(record("k8sCluster"), ", ").Length > 0 Then platform = "Kubernetes · " + String.Join(" / ", k8s.ToArray())
+		End If
+
+		' Evidence: event order follows dt.davis.event_ids; the main signal is the first event that is not a metric changepoint
+		Dim evidenceEvents As String = String.Empty
+		Dim evidenceQuery As String = String.Empty
+		If evidence IsNot Nothing Then
+			Dim names As New List(Of String)()
+			Dim primaryQuery As String = Nothing
+			Dim anyPrimary As Boolean = False
+			Dim allEvents As New List(Of EvidenceEvent)()
+			For Each id As String In Me.ToList(record("eventIds"))
+				If evidence.ContainsKey(id) Then allEvents.Add(evidence(id))
+			Next
+			Dim counts As New Dictionary(Of String, Integer)(StringComparer.Ordinal)
+			For Each ev As EvidenceEvent In allEvents
+				Dim label As String = ev.Name + If(String.IsNullOrEmpty(ev.EventType), String.Empty, " (" + ev.EventType + ")")
+				If counts.ContainsKey(label) Then
+					counts(label) += 1
+				Else
+					counts.Add(label, 1)
+					names.Add(label)
+				End If
+				If Not Me.IsChangepoint(ev) Then anyPrimary = True
+			Next
+			For i As Integer = 0 To names.Count - 1
+				If counts(names(i)) > 1 Then names(i) = names(i) + " x" + counts(names(i)).ToString(CultureInfo.InvariantCulture)
+			Next
+			For Each ev As EvidenceEvent In allEvents
+				If (Not anyPrimary OrElse Not Me.IsChangepoint(ev)) AndAlso primaryQuery Is Nothing AndAlso Not String.IsNullOrEmpty(ev.Query) Then primaryQuery = ev.Query
+			Next
+			evidenceEvents = String.Join("; ", names.ToArray())
+			If primaryQuery IsNot Nothing Then evidenceQuery = primaryQuery
+		End If
+
+		' Owner
+		Dim ownerTeam As String = String.Empty
+		Dim ownerSource As String = String.Empty
+		For Each tag As String In Me.ToList(record("entityTags"))
+			Dim t As String = Regex.Replace(tag, "^\[[^\]]*\]", String.Empty)
+			Dim colon As Integer = t.IndexOf(":"c)
+			If colon > 0 AndAlso String.Equals(t.Substring(0, colon).Trim(), ownerTagKey, StringComparison.OrdinalIgnoreCase) AndAlso t.Substring(colon + 1).Trim().Length > 0 Then
+				ownerTeam = t.Substring(colon + 1).Trim()
+				ownerSource = ownerTagKey + " tag"
+				Exit For
+			End If
+		Next
+		Dim chain As String(,) = {{"application", "primary_tags.application"}, {"securityContext", "dt.security_context"}, {"costCentre", "cost centre"}, {"k8sNamespace", "k8s namespace"}, {"hostGroups", "host group"}}
+		For i As Integer = 0 To chain.GetLength(0) - 1
+			If ownerTeam.Length > 0 Then Exit For
+			Dim values As List(Of String) = Me.ToList(record(chain(i, 0)))
+			If values.Count > 0 Then
+				ownerTeam = values(0)
+				ownerSource = chain(i, 1)
+			End If
+		Next
+		If ownerTeam.Length = 0 Then
+			ownerTeam = "UNROUTED"
+			ownerSource = "none"
+		End If
+		Dim alertingProfiles As String = Me.JoinArray(record("alertingProfiles"), "; ")
+
+		' Reference: one line to cite the case, e.g. "[P2] P-2612396 CPU Saturation: jenkins.war on Ryanxavier (172.16.0.4), 2026-12-14"
+		Dim subject As String = rootCauseName
+		If String.IsNullOrEmpty(subject) AndAlso affectedNames.Count > 0 Then subject = affectedNames(0)
+		Dim headline As New StringBuilder("[" + priority + "] " + displayId + " " + title)
+		If Not String.IsNullOrEmpty(subject) Then headline.Append(": " + subject)
+		If hosts.Count > 0 Then
+			Dim shortHost As String = hosts(0).Split("."c)(0)
+			If String.IsNullOrEmpty(subject) OrElse subject.IndexOf(shortHost, StringComparison.OrdinalIgnoreCase) < 0 Then headline.Append(If(String.IsNullOrEmpty(subject), ": ", " on ") + shortHost)
+		End If
+		Dim headlineIp As String = Me.PickHeadlineIp(ips)
+		If headlineIp.Length > 0 Then headline.Append(" (" + headlineIp + ")")
+		If startUtc.HasValue Then headline.Append(", " + startUtc.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
+		Dim caseHeadline As String = headline.ToString()
+
+		' Integration
+		Dim action As String = If(String.Equals(status, "CLOSED", StringComparison.OrdinalIgnoreCase), "RESOLVE", "CREATE_OR_UPDATE")
+		Dim changeHash As String = Me.ShortHash(String.Join(Convert.ToChar(10).ToString(), New String() {status, issueDetail, rootCause, impactedHosts, impactedIps, evidenceEvents, ownerTeam}))
+
+		Dim startText As String = If(startUtc.HasValue, startUtc.Value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture), String.Empty)
+		Dim endText As String = If(endUtc.HasValue, endUtc.Value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture), String.Empty)
+
 		Dim notes As New StringBuilder()
-		notes.AppendLine("Dynatrace problem: " + displayId + " - " + title)
-		notes.AppendLine("Status: " + status + "   Category: " + category + "   Priority: " + suggestedPriority)
-		If Not String.IsNullOrEmpty(impact) Then notes.AppendLine("Impact: " + impact)
-		If startUtc.HasValue Then notes.AppendLine("Started (UTC): " + startUtc.Value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture))
-		If endUtc.HasValue Then notes.AppendLine("Ended (UTC): " + endUtc.Value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture))
-		If Not String.IsNullOrEmpty(hostNames) Then notes.AppendLine("Impacted hosts: " + hostNames)
-		If Not String.IsNullOrEmpty(ipAddresses) Then notes.AppendLine("Impacted IPs: " + ipAddresses)
-		If Not String.IsNullOrEmpty(hostGroups) Then notes.AppendLine("Host groups: " + hostGroups)
-		If Not String.IsNullOrEmpty(rootCause) Then notes.AppendLine("Root cause: " + rootCause + If(String.IsNullOrEmpty(rootCauseHosts), String.Empty, " on " + rootCauseHosts))
-		If Not String.IsNullOrEmpty(affectedEntities) Then notes.AppendLine("Affected entities: " + affectedEntities)
-		notes.AppendLine("Dynatrace URL: " + problemUrl)
+		notes.AppendLine(caseHeadline)
+		notes.AppendLine()
+		notes.AppendLine("WHAT    " + title + " (" + category + ", " + priority + ", " + status + ")")
+		notes.AppendLine("        " + Me.Dash(issueDetail))
+		notes.AppendLine("WHERE   root cause " + Me.Dash(rootCause))
+		notes.AppendLine("        hosts " + Me.Dash(impactedHosts))
+		notes.AppendLine("        IPs " + Me.Dash(impactedIps))
+		If platform.Length > 0 Then notes.AppendLine("        platform " + platform)
+		notes.AppendLine("WHEN    " + If(startUtc.HasValue, startUtc.Value.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture), "-") + " to " + If(endUtc.HasValue, endUtc.Value.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture), "ongoing") + " UTC" + If(durationMin.Length > 0, " (" + durationMin + " min)", String.Empty))
+		notes.AppendLine("OWNER   " + ownerTeam + " (via " + ownerSource + ")")
+		notes.AppendLine("WHY     " + If(evidence Is Nothing, "evidence lookup failed this run, see Dynatrace", Me.Dash(evidenceEvents)))
+		notes.AppendLine("REF     " + displayId + " / " + problemId)
+		notes.AppendLine("        " + problemUrl)
 
 		Dim newRow As DataRow = dt.NewRow()
-		newRow("SourceSystem") = "Dynatrace"
-		newRow("ExternalID") = problemId
+		newRow("CaseHeadline") = caseHeadline
 		newRow("ExternalReference") = displayId
-		newRow("Summary") = title
-		newRow("Severity") = category
-		newRow("SuggestedPriority") = suggestedPriority
-		newRow("DynatraceStatus") = status
-		newRow("ClienteleAction") = action
-		newRow("Impact") = impact
-		newRow("AffectedUsers") = Me.TokenText(record("affectedUsers"))
-		newRow("StartTimeUtc") = If(startUtc.HasValue, startUtc.Value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture), String.Empty)
-		newRow("EndTimeUtc") = If(endUtc.HasValue, endUtc.Value.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture), String.Empty)
-		newRow("StartTimeUnixMs") = If(startUtc.HasValue, startUtc.Value.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture), String.Empty)
-		newRow("EndTimeUnixMs") = If(endUtc.HasValue, endUtc.Value.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture), String.Empty)
-		newRow("AffectedEntityIds") = affectedEntityIds
-		newRow("AffectedEntities") = affectedEntities
-		newRow("RootCauseEntity") = rootCause
-		newRow("RootCauseHostNames") = rootCauseHosts
-		newRow("ImpactedHostIds") = hostIds
-		newRow("ImpactedHostNames") = hostNames
-		newRow("ImpactedIPAddresses") = ipAddresses
-		newRow("ImpactedDnsNames") = dnsNames
-		newRow("HostGroups") = hostGroups
-		newRow("HostTags") = hostTags
-		newRow("UnderMaintenance") = Me.TokenText(record("underMaintenance"))
-		newRow("FrequentEvent") = Me.TokenText(record("frequentEvent"))
+		newRow("ExternalID") = problemId
 		newRow("ProblemUrl") = problemUrl
+		newRow("Title") = title
+		newRow("SuggestedPriority") = priority
+		newRow("Category") = category
+		newRow("Status") = status
+		newRow("IssueDetail") = issueDetail
+		newRow("StartUtc") = startText
+		newRow("EndUtc") = endText
+		newRow("DurationMin") = durationMin
+		newRow("RootCause") = rootCause
+		newRow("AffectedEntities") = String.Join("; ", affected.ToArray())
+		newRow("ImpactedHosts") = impactedHosts
+		newRow("ImpactedIPs") = impactedIps
+		newRow("Platform") = platform
+		newRow("EvidenceEvents") = evidenceEvents
+		newRow("EvidenceQuery") = evidenceQuery
+		newRow("OwnerTeam") = ownerTeam
+		newRow("OwnerSource") = ownerSource
+		newRow("AlertingProfiles") = alertingProfiles
+		newRow("ClienteleAction") = action
+		newRow("ChangeHash") = changeHash
 		newRow("TicketNotes") = notes.ToString().Trim()
 		If addJson Then newRow("Json") = record.ToString(Formatting.None)
 		dt.Rows.Add(newRow)
@@ -312,6 +542,37 @@ Public Class TransformationScript
 		End Select
 	End Function
 
+	Private Function IsChangepoint(ByVal ev As EvidenceEvent) As Boolean
+		Return String.Equals(ev.EventType, "METRIC_CHANGEPOINT", StringComparison.OrdinalIgnoreCase) OrElse ev.Name.StartsWith("Metric changepoint", StringComparison.OrdinalIgnoreCase)
+	End Function
+
+	' First private IPv4 (10.x, then 192.168.x), else any IPv4 that is not link-local, else the first address.
+	Private Function PickHeadlineIp(ByVal ips As List(Of String)) As String
+		Dim v4 As New List(Of String)()
+		For Each ip As String In ips
+			If Regex.IsMatch(ip, "^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$") AndAlso Not ip.StartsWith("169.254.", StringComparison.Ordinal) Then v4.Add(ip)
+		Next
+		For Each prefix As String In New String() {"10.", "192.168."}
+			For Each ip As String In v4
+				If ip.StartsWith(prefix, StringComparison.Ordinal) Then Return ip
+			Next
+		Next
+		If v4.Count > 0 Then Return v4(0)
+		If ips.Count > 0 Then Return ips(0)
+		Return String.Empty
+	End Function
+
+	Private Function ShortHash(ByVal text As String) As String
+		Using sha As SHA1 = SHA1.Create()
+			Dim bytes As Byte() = sha.ComputeHash(Encoding.UTF8.GetBytes(text))
+			Dim sb As New StringBuilder()
+			For i As Integer = 0 To 5
+				sb.Append(bytes(i).ToString("x2", CultureInfo.InvariantCulture))
+			Next
+			Return sb.ToString()
+		End Using
+	End Function
+
 	' -------------------------------------------------------------------------------------
 	' Helpers
 	' -------------------------------------------------------------------------------------
@@ -331,16 +592,50 @@ Public Class TransformationScript
 		Return Nothing
 	End Function
 
-	Private Function JoinArray(ByVal token As JToken, ByVal separator As String) As String
-		If token Is Nothing OrElse token.Type = JTokenType.Null Then Return String.Empty
-		If token.Type <> JTokenType.Array Then Return Me.TokenText(token)
+	' Flattens a string, array or nested array into distinct non-empty values, keeping their order.
+	Private Function ToList(ByVal token As JToken) As List(Of String)
 		Dim values As New List(Of String)()
-		Dim seen As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+		If token Is Nothing OrElse token.Type = JTokenType.Null Then Return values
+		If token.Type <> JTokenType.Array Then
+			Dim one As String = Me.TokenText(token)
+			If Not String.IsNullOrWhiteSpace(one) AndAlso one <> "NO_HOST" AndAlso one <> "NO_ENTITY" Then values.Add(one)
+			Return values
+		End If
 		For Each item As JToken In CType(token, JArray)
-			Dim value As String = If(item.Type = JTokenType.Array, Me.JoinArray(item, separator), Me.TokenText(item))
-			If Not String.IsNullOrWhiteSpace(value) AndAlso value <> "NO_HOST" AndAlso value <> "NO_ENTITY" AndAlso seen.Add(value) Then values.Add(value)
+			For Each value As String In Me.ToList(item)
+				If Not Me.ContainsIgnoreCase(values, value) Then values.Add(value)
+			Next
 		Next
-		Return String.Join(separator, values.ToArray())
+		Return values
+	End Function
+
+	Private Function ToParallelList(ByVal token As JToken) As List(Of String)
+		Dim values As New List(Of String)()
+		Dim items As JArray = TryCast(token, JArray)
+		If items Is Nothing Then Return Me.ToList(token)
+		For Each item As JToken In items
+			values.Add(Me.TokenText(item))
+		Next
+		Return values
+	End Function
+
+	Private Function JoinArray(ByVal token As JToken, ByVal separator As String) As String
+		Return String.Join(separator, Me.ToList(token).ToArray())
+	End Function
+
+	Private Function ContainsIgnoreCase(ByVal values As List(Of String), ByVal value As String) As Boolean
+		For Each v As String In values
+			If String.Equals(v, value, StringComparison.OrdinalIgnoreCase) Then Return True
+		Next
+		Return False
+	End Function
+
+	Private Function FirstNonEmpty(ByVal a As String, ByVal b As String) As String
+		Return If(String.IsNullOrEmpty(a), b, a)
+	End Function
+
+	Private Function Dash(ByVal value As String) As String
+		Return If(String.IsNullOrEmpty(value), "-", value)
 	End Function
 
 	Private Function TokenText(ByVal token As JToken) As String
