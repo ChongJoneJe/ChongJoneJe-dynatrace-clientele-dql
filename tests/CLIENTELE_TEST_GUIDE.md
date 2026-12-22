@@ -50,10 +50,14 @@ The script asks for the token as hidden input. **Don't** put it in `$env:DT_PLAT
 
 4. Map the output columns to ticket fields:
    - `ExternalID` → the external ID / matching key (unchanged from the old script)
-   - `SuggestedPriority` → priority
-   - `Summary` → summary
-   - `TicketNotes` → description
-   - the new columns `ImpactedHostNames`, `ImpactedIPAddresses`, `HostTags`, `RootCauseHostNames` and `AffectedEntities` → wherever routing needs them
+   - `ExternalReference` → the Dynatrace problem number (P-…), unchanged
+   - `SuggestedPriority` → priority (unchanged)
+   - `CaseHeadline` → summary / subject (replaces `Summary`; one citable line such as `[P2] P-2612396 CPU Saturation: jenkins.war on Ryanxavier (172.16.0.4), 2026-12-14`)
+   - `TicketNotes` → description (fixed WHAT / WHERE / WHEN / OWNER / WHY / REF sections)
+   - `OwnerTeam` → assignment group (set `OwnerTagKey` to the tag key the client uses for the owning team)
+   - `ImpactedHosts`, `ImpactedIPs` → configuration item / server matching
+   - `ProblemUrl`, `IssueDetail`, `RootCause`, `EvidenceQuery`, `ChangeHash` and the rest → custom fields if wanted; the full 25-column list is at the top of the script
+   - Old columns that no longer exist: `Summary`, `Severity` (now `Category`), `DynatraceStatus` (now `Status`), `ImpactedHostNames`, `ImpactedIPAddresses`, `HostTags`, `RootCauseHostNames`, `ImpactedHostIds`, `ImpactedDnsNames`, `HostGroups`, `Impact`, `AffectedUsers`, `AffectedEntityIds`, `RootCauseEntity`, `UnderMaintenance`, `FrequentEvent`, `StartTimeUtc`/`EndTimeUtc` (now `StartUtc`/`EndUtc`), `StartTimeUnixMs`/`EndTimeUnixMs`, `SourceSystem`
 
 **Pass:** it compiles. If an older VB compiler rejects the multi-line `New String() { … }` in `DefineColumns()`, send the error to the Claude session and it will rewrite it as single-line `dt.Columns.Add` calls.
 
@@ -63,7 +67,7 @@ Run Open Tickets once and look at the rows/tickets it produces.
 
 **Pass:**
 - The row count equals the number of open P1/P2 problems. As of 30 Nov 2026 03:00 UTC: 5 problems. P-26111375 (P2 CPU saturation, host `ISAT-2025-09.isat.com`), P-26111369 (P1, host `ISAT-2022-26-ANS`), and 3 long-running P1s with no host (P-26102397, P-26102396, P-26102301).
-- Host problems have `ImpactedHostNames` / `ImpactedIPAddresses` filled in.
+- Host problems have `ImpactedHosts` / `ImpactedIPs` filled in, and `CaseHeadline` names the host.
 - The 3 non-host problems have empty host columns but `AffectedEntities` filled (for example `dynakube`).
 - `TicketNotes` reads cleanly and contains no JSON brackets.
 

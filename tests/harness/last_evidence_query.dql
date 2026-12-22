@@ -1,0 +1,4 @@
+fetch dt.davis.events, from: now() - 7d
+| filter in(event.id, array("ev-1", "ev-2", "ev-3", "ev-4"))
+| dedup event.id, sort: { timestamp desc }
+| fields eventId = event.id, eventName = event.name, eventType = event.type, eventQuery = dt.query

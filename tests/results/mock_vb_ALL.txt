@@ -1,0 +1,45 @@
+ROWS: 2
+----
+CaseHeadline = [P1] P-251127 Host unavailable: srv-db01.corp.local (10.1.2.3), 2026-11-27
+ExternalReference = P-251127
+ExternalID = -4364447834393451839_1764230400000V2
+ProblemUrl = http://127.0.0.1:8765/ui/apps/dynatrace.davis.problems/problem/-4364447834393451839_1764230400000V2
+Title = Host unavailable
+SuggestedPriority = P1
+Category = AVAILABILITY
+Status = ACTIVE
+IssueDetail = Host or monitoring unavailable due to connectivity issues
+StartUtc = 2026-11-27 10:15:30
+RootCause = srv-db01.corp.local [HOST-A9449CACDE12B2BF]
+AffectedEntities = srv-db01 [HOST-A9449CACDE12B2BF]; OrderService [SERVICE-1]; OrderService [SERVICE-2]
+ImpactedHosts = srv-db01; srv-app02; also: DBALIAS01
+ImpactedIPs = 10.1.2.3; 10.1.2.4; fe80::1
+EvidenceEvents = Host or monitoring unavailable (OSI_UNEXPECTEDLY_UNAVAILABLE); Metric changepoint found (METRIC_CHANGEPOINT)
+OwnerTeam = DBA Team
+OwnerSource = Support Owner tag
+AlertingProfiles = Default; DBA pager
+ClienteleAction = CREATE_OR_UPDATE
+ChangeHash = 5a6093be2f6b
+TicketNotes = [P1] P-251127 Host unavailable: srv-db01.corp.local (10.1.2.3), 2026-11-27 |  | WHAT    Host unavailable (AVAILABILITY, P1, ACTIVE) |         Host or monitoring unavailable due to connectivity issues | WHERE   root cause srv-db01.corp.local [HOST-A9449CACDE12B2BF] |         hosts srv-db01; srv-app02; also: DBALIAS01 |         IPs 10.1.2.3; 10.1.2.4; fe80::1 | WHEN    2026-11-27 10:15 to ongoing UTC | OWNER   DBA Team (via Support Owner tag) | WHY     Host or monitoring unavailable (OSI_UNEXPECTEDLY_UNAVAILABLE); Metric changepoint found (METRIC_CHANGEPOINT) | REF     P-251127 / -4364447834393451839_1764230400000V2 |         http://127.0.0.1:8765/ui/apps/dynatrace.davis.problems/problem/-4364447834393451839_1764230400000V2
+----
+CaseHeadline = [P2] P-251129 Response time degradation: checkout (10.9.9.9), 2026-11-27
+ExternalReference = P-251129
+ExternalID = x3
+ProblemUrl = http://127.0.0.1:8765/ui/apps/dynatrace.davis.problems/problem/x3
+Title = Response time degradation
+SuggestedPriority = P2
+Category = SLOWDOWN
+Status = CLOSED
+StartUtc = 2026-11-27 09:00:00
+EndUtc = 2026-11-27 10:05:00
+DurationMin = 65
+AffectedEntities = checkout [SERVICE-9]
+ImpactedIPs = 10.9.9.9
+Platform = Azure · southeastasia · rg-shop
+EvidenceEvents = Metric changepoint found (METRIC_CHANGEPOINT); Response time degradation (SERVICE_SLOWDOWN)
+EvidenceQuery = timeseries rt=avg(dt.service.request.response_time)
+OwnerTeam = ShopTeam
+OwnerSource = dt.security_context
+ClienteleAction = RESOLVE
+ChangeHash = 07b5df59b413
+TicketNotes = [P2] P-251129 Response time degradation: checkout (10.9.9.9), 2026-11-27 |  | WHAT    Response time degradation (SLOWDOWN, P2, CLOSED) |         - | WHERE   root cause - |         hosts - |         IPs 10.9.9.9 |         platform Azure · southeastasia · rg-shop | WHEN    2026-11-27 09:00 to 2026-11-27 10:05 UTC (65 min) | OWNER   ShopTeam (via dt.security_context) | WHY     Metric changepoint found (METRIC_CHANGEPOINT); Response time degradation (SERVICE_SLOWDOWN) | REF     P-251129 / x3 |         http://127.0.0.1:8765/ui/apps/dynatrace.davis.problems/problem/x3
